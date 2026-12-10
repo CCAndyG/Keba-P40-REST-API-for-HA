@@ -85,7 +85,6 @@ class KebaP40ApiClient:
         self._username = username
         self._password = password
         self._timeout = float(request_timeout)
-
         self._token: str | None = None
         self._refresh_token: str | None = None
         self._token_expiry: float = 0.0
@@ -115,11 +114,9 @@ class KebaP40ApiClient:
         token = payload.get("accessToken")
         if not token:
             raise KebaApiError("Token-Antwort enthält kein accessToken")
-
         refresh = payload.get("refreshToken")
         if refresh:
             self._refresh_token = str(refresh)
-
         expires_in = float(
             payload.get("expiresIn")
             or _extract_jwt_ttl_seconds(str(token))
@@ -421,7 +418,6 @@ class KebaP40ApiClient:
             )
 
         latency_ms = round((time.monotonic() - started) * 1000)
-
         return {
             "wallboxes": wallboxes,
             "configs": configs,
@@ -436,16 +432,43 @@ class KebaP40ApiClient:
         }
 
     async def async_set_phases(self, serial: str, phases: int) -> None:
-        """Schaltet zwischen 1- und 3-phasigem Laden um."""
+        """Schaltet zwischen 1- und 3-phasigem Laden um (wie in v1.2.3)."""
         if phases not in (1, 3):
             raise ValueError("Nur 1 oder 3 Phasen erlaubt")
-        await self._request(
-            "POST",
-            f"/v2/wallboxes/{serial}/phase-toggle",
-            params={"numberOfPhases": phases},
-            allow_empty=True,
-            check_accept=True,
-        )
+
+        url = f"{self.base_url}/v2/wallboxes/{serial}/phase-toggle?numberOfPhases={phases}"
+        for retried_auth in (False, True):
+            token = await self.async_ensure_token()
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json",
+            }
+            try:
+                async with self._session.post(
+                    url,
+                    headers=headers,
+                    timeout=self._build_timeout(),
+                    ssl=False,
+                ) as resp:
+                    if resp.status == 401 and not retried_auth:
+                        async with self._token_lock:
+                            if self._token == token:
+                                self._token = None
+                                self._token_expiry = 0.0
+                        await self.async_ensure_token(force_refresh=True)
+                        continue
+                    if resp.status not in (200, 201, 204):
+                        text = await resp.text()
+                        raise KebaApiError(
+                            f"Phasenumschaltung fehlgeschlagen: {resp.status} {text}"
+                        )
+                    return
+            except KebaApiError:
+                raise
+            except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+                raise KebaConnectionError(
+                    f"Netzwerk-/Timeout-Fehler bei Phasenumschaltung: {err}"
+                ) from err
 
     async def async_set_lmgmt_value(self, key: str, value: Any) -> None:
         """Schreibt ein Key-Value-Paar nach /v2/configs/lmgmt."""
