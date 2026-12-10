@@ -25,22 +25,18 @@ LEGACY_BUTTON_UNIQUE_IDS = {
 
 def migrate(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Alte, globale Button-unique_ids auf eintragsspezifische umstellen."""
-
     registry = er.async_get(hass)
 
     for legacy_id, suffix in LEGACY_BUTTON_UNIQUE_IDS.items():
-
         entity_id = registry.async_get_entity_id(
             BUTTON_PLATFORM,
             DOMAIN,
             legacy_id,
         )
-
         if entity_id is None:
             continue
 
         registry_entry = registry.async_get(entity_id)
-
         if (
             registry_entry is None
             or registry_entry.config_entry_id != entry.entry_id
@@ -48,7 +44,6 @@ def migrate(hass: HomeAssistant, entry: ConfigEntry) -> None:
             continue
 
         new_unique_id = f"{entry.entry_id}_{suffix}"
-
         if registry.async_get_entity_id(
             BUTTON_PLATFORM,
             DOMAIN,
@@ -62,5 +57,4 @@ def migrate(hass: HomeAssistant, entry: ConfigEntry) -> None:
             legacy_id,
             new_unique_id,
         )
-
         registry.async_update_entity(entity_id, new_unique_id=new_unique_id)

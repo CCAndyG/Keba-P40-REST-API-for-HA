@@ -1,311 +1,154 @@
-import logging
-import time
-from datetime import timedelta
+"""Einstiegspunkt der KEBA P40 REST API Integration für Home Assistant."""
+
+from __future__ import annotations
+
+import voluptuous as vol
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import (
-    DataUpdateCoordinator,
-    UpdateFailed,
-)
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 
+from .const import (
+    DEFAULT_PV_BOOST_DURATION,
+    DOMAIN,
+    MAX_CURRENT_LIMIT_22KW,
+    MIN_CURRENT_MA,
+    PLATFORMS,
+    SERVICE_PAUSE_CHARGING,
+    SERVICE_PV_BOOST,
+    SERVICE_RESUME_CHARGING,
+    SERVICE_START_CHARGING,
+    SERVICE_STOP_CHARGING,
+    SERVICE_UNLOCK_CONNECTOR,
+)
+from .coordinator import KebaP40Coordinator
 from .migrations import async_run_migrations
 
-DOMAIN = "keba_p40"
-PLATFORMS = ["sensor", "binary_sensor", "select", "number", "button"]
+SERVICE_SCHEMA_BASE = vol.Schema(
+    {
+        vol.Optional("entry_id"): cv.string,
+    }
+)
 
-_LOGGER = logging.getLogger(__name__)
+SERVICE_SCHEMA_START = SERVICE_SCHEMA_BASE.extend(
+    {
+        vol.Optional("rfid_tag"): cv.string,
+    }
+)
+
+SERVICE_SCHEMA_RESUME = SERVICE_SCHEMA_BASE.extend(
+    {
+        vol.Optional("current_ma"): vol.All(
+            int, vol.Range(min=MIN_CURRENT_MA, max=MAX_CURRENT_LIMIT_22KW)
+        ),
+    }
+)
+
+SERVICE_SCHEMA_BOOST = SERVICE_SCHEMA_BASE.extend(
+    {
+        vol.Optional("duration", default=DEFAULT_PV_BOOST_DURATION): vol.All(
+            int, vol.Range(min=0, max=43200)
+        ),
+    }
+)
 
 
-async def async_setup(hass: HomeAssistant, config: dict):
+def _resolve_coordinator(hass: HomeAssistant, entry_id: str | None) -> KebaP40Coordinator:
+    """Findet den passenden Coordinator anhand entry_id oder nimmt den ersten aktiven."""
+    entries: dict[str, KebaP40Coordinator] = hass.data.get(DOMAIN, {})
+    if not entries:
+        raise HomeAssistantError("Keine aktive KEBA P40 Wallbox konfiguriert")
+    if entry_id:
+        if entry_id not in entries:
+            raise HomeAssistantError(f"KEBA P40 Config Entry '{entry_id}' nicht gefunden")
+        return entries[entry_id]
+    return next(iter(entries.values()))
+
+
+def _async_register_services(hass: HomeAssistant) -> None:
+    """Registriert die Domain-Services einmalig in Home Assistant."""
+    if hass.services.has_service(DOMAIN, SERVICE_START_CHARGING):
+        return
+
+    async def _handle_start(call: ServiceCall) -> None:
+        coordinator = _resolve_coordinator(hass, call.data.get("entry_id"))
+        await coordinator.start_charging(rfid_tag=call.data.get("rfid_tag"))
+
+    async def _handle_stop(call: ServiceCall) -> None:
+        coordinator = _resolve_coordinator(hass, call.data.get("entry_id"))
+        await coordinator.stop_charging()
+
+    async def _handle_pause(call: ServiceCall) -> None:
+        coordinator = _resolve_coordinator(hass, call.data.get("entry_id"))
+        await coordinator.pause_charging()
+
+    async def _handle_resume(call: ServiceCall) -> None:
+        coordinator = _resolve_coordinator(hass, call.data.get("entry_id"))
+        await coordinator.resume_charging(target_ma=call.data.get("current_ma"))
+
+    async def _handle_boost(call: ServiceCall) -> None:
+        coordinator = _resolve_coordinator(hass, call.data.get("entry_id"))
+        await coordinator.start_pv_boost(duration_seconds=call.data["duration"])
+
+    async def _handle_unlock(call: ServiceCall) -> None:
+        coordinator = _resolve_coordinator(hass, call.data.get("entry_id"))
+        await coordinator.unlock_connector()
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_START_CHARGING, _handle_start, schema=SERVICE_SCHEMA_START
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_STOP_CHARGING, _handle_stop, schema=SERVICE_SCHEMA_BASE
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_PAUSE_CHARGING, _handle_pause, schema=SERVICE_SCHEMA_BASE
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_RESUME_CHARGING, _handle_resume, schema=SERVICE_SCHEMA_RESUME
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_PV_BOOST, _handle_boost, schema=SERVICE_SCHEMA_BOOST
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_UNLOCK_CONNECTOR, _handle_unlock, schema=SERVICE_SCHEMA_BASE
+    )
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Initialisiert die Domain und registriert die Wallbox-Services."""
+    _async_register_services(hass)
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Richtet einen KEBA P40 Config Entry ein."""
+    _async_register_services(hass)
     async_run_migrations(hass, entry)
 
-    coordinator = KebaCoordinator(hass, entry)
-
+    coordinator = KebaP40Coordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
 
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
-    unload_ok = await hass.config_entries.async_unload_platforms(
-        entry,
-        PLATFORMS,
-    )
+async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Lädt den Config Entry bei Optionsänderungen sauber neu."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Entlädt alle Plattformen und bereinigt Timer."""
+    coordinator: KebaP40Coordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is not None:
+        coordinator.async_cleanup()
+
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id)
-
+        hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok
-
-
-class KebaCoordinator(DataUpdateCoordinator):
-
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry):
-        self.entry = entry
-        self.host = entry.data["host"]
-        self.username = entry.data["username"]
-        self.password = entry.data["password"]
-
-        self.session = async_get_clientsession(hass)
-
-        self.token = None
-        self.expiry = 0
-
-        super().__init__(
-            hass,
-            _LOGGER,
-            name="keba_p40",
-            update_interval=timedelta(seconds=30),
-        )
-
-    async def _get_token(self):
-        url = f"https://{self.host}:8443/v2/jwt/login"
-
-        try:
-            async with self.session.post(
-                url,
-                json={
-                    "username": self.username,
-                    "password": self.password,
-                },
-                ssl=False,
-            ) as resp:
-
-                if resp.status != 200:
-                    raise UpdateFailed(
-                        f"Login fehlgeschlagen: {resp.status}"
-                    )
-
-                data = await resp.json()
-
-        except Exception as err:
-            raise UpdateFailed(f"Token Fehler: {err}")
-
-        self.token = data.get("accessToken")
-        self.expiry = time.time() + data.get("expiresIn", 900)
-
-        if not self.token:
-            raise UpdateFailed(f"Kein Token erhalten: {data}")
-
-    async def _async_update_data(self):
-
-        if not self.token or time.time() > self.expiry:
-            await self._get_token()
-
-        headers = {
-            "Authorization": f"Bearer {self.token}"
-        }
-
-        try:
-            async with self.session.get(
-                f"https://{self.host}:8443/v2/wallboxes",
-                headers=headers,
-                ssl=False,
-            ) as resp:
-
-                if resp.status == 401:
-
-                    _LOGGER.debug(
-                        "Token abgelaufen, erneuere Token"
-                    )
-
-                    await self._get_token()
-
-                    headers["Authorization"] = (
-                        f"Bearer {self.token}"
-                    )
-
-                    async with self.session.get(
-                        f"https://{self.host}:8443/v2/wallboxes",
-                        headers=headers,
-                        ssl=False,
-                    ) as resp2:
-
-                        data = await resp2.json()
-
-                else:
-                    data = await resp.json()
-
-        except Exception as err:
-            raise UpdateFailed(f"Update Fehler: {err}")
-
-        try:
-            async with self.session.get(
-                f"https://{self.host}:8443/v2/configs/lmgmt",
-                headers=headers,
-                ssl=False,
-            ) as cfg_resp:
-
-                configs_data = await cfg_resp.json()
-
-        except Exception as err:
-            raise UpdateFailed(f"Config Fehler: {err}")
-
-        try:
-            async with self.session.get(
-                f"https://{self.host}:8443/v2/configs/lmgmt/pvstatus",
-                headers=headers,
-                ssl=False,
-            ) as pv_resp:
-                pv_data = await pv_resp.json()
-        except Exception as err:
-            _LOGGER.warning("Konnte PV-Status nicht laden: %s", err)
-            pv_data = {}
-
-        return {
-            "wallboxes": data.get("wallboxes") or [],
-            "configs": configs_data.get("configs") or [],
-            "pvstatus": pv_data
-        }
-
-
-    async def set_phases(self, phases: int):
-        """Set charging phases via phase-toggle endpoint."""
-
-        if not self.token or time.time() > self.expiry:
-            await self._get_token()
-
-        wallboxes = self.data.get("wallboxes") or []
-
-        if not wallboxes:
-            raise UpdateFailed("Keine Wallbox gefunden")
-
-        wallbox = wallboxes[0]
-        serial = wallbox.get("serialNumber")
-
-        if phases not in [1, 3]:
-            raise ValueError("Nur 1 oder 3 Phasen erlaubt")
-
-        # Der Parameter wird als Query-String an die URL angehängt
-        url = f"https://{self.host}:8443/v2/wallboxes/{serial}/phase-toggle?numberOfPhases={phases}"
-
-        headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Accept": "application/json",
-        }
-
-        # Wechsel von PUT auf POST und Entfernen des json-Parameters
-        async with self.session.post(
-            url,
-            headers=headers,
-            ssl=False,
-        ) as resp:
-
-            if resp.status not in [200, 204]:
-                text = await resp.text()
-                raise UpdateFailed(
-                    f"Phasenumschaltung fehlgeschlagen: {resp.status} {text}"
-                )
-
-        await self.async_request_refresh()
-
-        
-    async def set_max_current(self, current: int):
-        """Set max available current."""
-
-        if not self.token or time.time() > self.expiry:
-            await self._get_token()
-
-        headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": "application/json",
-        }
-
-        payload = {
-            "configs": [
-                {
-                    "key": "max_available_current",
-                    "value": str(current),
-                }
-            ]
-        }
-
-        async with self.session.put(
-            f"https://{self.host}:8443/v2/configs/lmgmt",
-            headers=headers,
-            json=payload,
-            ssl=False,
-        ) as resp:
-
-            if resp.status not in [200, 204]:
-
-                text = await resp.text()
-
-                raise UpdateFailed(
-                    f"Stromlimit setzen fehlgeschlagen: "
-                    f"{resp.status} {text}"
-                )
-
-        await self.async_request_refresh()
-        
-    async def start_charging(self):
-        if not self.token or time.time() > self.expiry:
-            await self._get_token()
-
-        wallboxes = self.data.get("wallboxes") or []
-        if not wallboxes:
-            raise UpdateFailed("Keine Wallbox gefunden")
-
-        serial = wallboxes[0].get("serialNumber")
-
-        url = f"https://{self.host}:8443/v2/wallboxes/{serial}/start-charging"
-
-        headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Accept": "application/json",
-        }
-
-        async with self.session.post(
-            url,
-            headers=headers,
-            ssl=False,
-        ) as resp:
-            if resp.status not in [200, 204]:
-                text = await resp.text()
-                raise UpdateFailed(
-                    f"Start charging fehlgeschlagen: {resp.status} {text}"
-                )
-
-        await self.async_request_refresh()
-
-
-    async def stop_charging(self):
-        if not self.token or time.time() > self.expiry:
-            await self._get_token()
-
-        wallboxes = self.data.get("wallboxes") or []
-        if not wallboxes:
-            raise UpdateFailed("Keine Wallbox gefunden")
-
-        serial = wallboxes[0].get("serialNumber")
-
-        url = f"https://{self.host}:8443/v2/wallboxes/{serial}/stop-charging"
-
-        headers = {
-            "Authorization": f"Bearer {self.token}",
-            "Accept": "application/json",
-        }
-
-        async with self.session.post(
-            url,
-            headers=headers,
-            ssl=False,
-        ) as resp:
-            if resp.status not in [200, 204]:
-                text = await resp.text()
-                raise UpdateFailed(
-                    f"Stop charging fehlgeschlagen: {resp.status} {text}"
-                )
-
-        await self.async_request_refresh()

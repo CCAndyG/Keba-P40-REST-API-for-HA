@@ -12,6 +12,5 @@ MIGRATIONS = (
 
 def async_run_migrations(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Alle Migrationen für einen Config Entry ausführen."""
-
     for migration in MIGRATIONS:
         migration.migrate(hass, entry)

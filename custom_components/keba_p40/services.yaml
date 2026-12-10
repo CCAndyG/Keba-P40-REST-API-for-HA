@@ -1,0 +1,85 @@
+start_charging:
+  name: Laden starten (optional mit RFID)
+  description: Startet einen Ladevorgang auf der KEBA P40 und übergibt optional eine RFID-Token-ID.
+  fields:
+    rfid_tag:
+      name: RFID-Token-ID
+      description: Optionale Token-ID (z. B. A2D80F8E). Leer lassen, um die UI-Auswahl zu nutzen.
+      example: "A2D80F8E"
+      selector:
+        text:
+    entry_id:
+      name: Config Entry ID
+      description: Optional bei mehreren Wallboxen.
+      selector:
+        text:
+
+stop_charging:
+  name: Laden stoppen
+  description: Beendet den laufenden Ladevorgang auf der KEBA P40.
+  fields:
+    entry_id:
+      name: Config Entry ID
+      description: Optional bei mehreren Wallboxen.
+      selector:
+        text:
+
+pause_charging:
+  name: Ladung unterbrechen (0 mA)
+  description: Setzt max_available_current auf 0 mA, ohne die Ladesitzung komplett zu beenden.
+  fields:
+    entry_id:
+      name: Config Entry ID
+      description: Optional bei mehreren Wallboxen.
+      selector:
+        text:
+
+resume_charging:
+  name: Ladung fortsetzen
+  description: Hebt eine 0-mA-Ladepause auf und stellt den vorherigen oder angegebenen Ladestrom wieder her.
+  fields:
+    current_ma:
+      name: Zielstrom (mA)
+      description: Optionaler Stromwert in mA (6000–32000). Leer lassen für vorherigen Wert.
+      example: 11000
+      selector:
+        number:
+          min: 6000
+          max: 32000
+          step: 500
+          unit_of_measurement: mA
+    entry_id:
+      name: Config Entry ID
+      description: Optional bei mehreren Wallboxen.
+      selector:
+        text:
+
+pv_boost:
+  name: PV-Boost starten / stoppen
+  description: Startet den KEBA PV-Boost für X Sekunden (0 beendet den Boost vorzeitig).
+  fields:
+    duration:
+      name: Dauer (Sekunden)
+      description: Boost-Dauer in Sekunden (Standard 1800 s = 30 Minuten).
+      default: 1800
+      selector:
+        number:
+          min: 0
+          max: 43200
+          step: 60
+          unit_of_measurement: s
+    entry_id:
+      name: Config Entry ID
+      description: Optional bei mehreren Wallboxen.
+      selector:
+        text:
+
+unlock_connector:
+  name: Stecker entriegeln
+  description: Entriegelt das Typ-2-Ladekabel der KEBA P40.
+  fields:
+    entry_id:
+      name: Config Entry ID
+      description: Optional bei mehreren Wallboxen.
+      selector:
+        text:

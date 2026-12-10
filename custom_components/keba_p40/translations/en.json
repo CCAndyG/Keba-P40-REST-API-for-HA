@@ -1,0 +1,50 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect KEBA P40",
+        "description": "Enter the IP address and local REST API credentials for your KEBA KeContact P40.",
+        "data": {
+          "host": "IP address / Hostname",
+          "username": "Username",
+          "password": "Password",
+          "port": "REST API port"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate KEBA P40",
+        "description": "Credentials were rejected. Please update your username and password.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the wallbox (check IP and port).",
+      "invalid_auth": "Invalid username or password.",
+      "unknown": "Unexpected error during setup."
+    },
+    "abort": {
+      "already_configured": "This KEBA P40 wallbox is already configured.",
+      "reauth_successful": "Re-authentication successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "KEBA P40 Real-Time, RFID & Stability",
+        "description": "Tune adaptive polling intervals, hardware limits, and an optional default RFID token.",
+        "data": {
+          "scan_interval_active": "Active charging poll interval (seconds)",
+          "scan_interval_idle": "Idle poll interval (seconds)",
+          "request_timeout": "HTTP request timeout (seconds)",
+          "max_current_limit": "Maximum wallbox charging current",
+          "port": "REST API port",
+          "default_rfid": "Default RFID token ID (optional)",
+          "rfid_names": "RFID names / vehicles (e.g. ID1=Company Car, ID2=Private)"
+        }
+      }
+    }
+  }
+}
