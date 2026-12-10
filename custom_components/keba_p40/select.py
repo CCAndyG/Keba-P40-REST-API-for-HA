@@ -88,42 +88,6 @@ class KebaPhaseSelect(CoordinatorEntity[KebaP40Coordinator], SelectEntity):
             info["serial_number"] = str(serial)
         return info
 
-    @property
-    def current_option(self) -> str:
-        detected = self._detect_phases_from_telemetry()
-        if detected is not None:
-            self._fallback_option = detected
-            return detected
-        return self._fallback_option
-
-    async def async_select_option(self, option: str) -> None:
-        if option == OPTION_1_PHASE:
-            await self.coordinator.set_phases(1)
-        elif option == OPTION_3_PHASE:
-            await self.coordinator.set_phases(3)
-        else:
-            return
-
-        self._fallback_option = option
-        self.async_write_ha_state()
-
-    @property
-    def available(self) -> bool:
-        return super().available and bool(self.wallbox)
-
-    @property
-    def device_info(self) -> dict[str, Any]:
-        info: dict[str, Any] = {
-            "identifiers": {(DOMAIN, self.entry.entry_id)},
-            "name": "KEBA P40 Wallbox",
-            "manufacturer": "KEBA",
-            "model": "KeContact P40",
-        }
-        serial = self.wallbox.get("serialNumber")
-        if serial:
-            info["serial_number"] = str(serial)
-        return info
-
 
 class KebaRfidSelect(
     CoordinatorEntity[KebaP40Coordinator], RestoreEntity, SelectEntity
