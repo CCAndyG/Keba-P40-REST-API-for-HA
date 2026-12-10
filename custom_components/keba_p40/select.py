@@ -34,10 +34,8 @@ async def async_setup_entry(
     )
 
 
-class KebaPhaseSelect(
-    CoordinatorEntity[KebaP40Coordinator], RestoreEntity, SelectEntity
-):
-    """Auswahl zwischen 1-phasigem und 3-phasigem Laden."""
+class KebaPhaseSelect(CoordinatorEntity[KebaP40Coordinator], SelectEntity):
+    """Auswahl zwischen 1-phasigem und 3-phasigem Laden (wie in v1.2.3)."""
 
     _attr_options = [OPTION_1_PHASE, OPTION_3_PHASE]
 
@@ -46,14 +44,8 @@ class KebaPhaseSelect(
         self.entry = entry
         self._attr_unique_id = f"{entry.entry_id}_phase_select"
         self._attr_name = "Wallbox Phasen"
-        self._fallback_option: str = OPTION_3_PHASE
-
-    async def async_added_to_hass(self) -> None:
-        """Stellt die zuletzt gewählte Phasen-Option nach HA-Neustart wieder her."""
-        await super().async_added_to_hass()
-        last_state = await self.async_get_last_state()
-        if last_state and last_state.state in self._attr_options:
-            self._fallback_option = last_state.state
+        # Wir starten standardmäßig mit der Anzeige "3-phasig"
+        self._current_displayed_option: str = OPTION_3_PHASE
 
     @property
     def wallbox(self) -> dict[str, Any]:
@@ -61,32 +53,40 @@ class KebaPhaseSelect(
         wallboxes = data.get("wallboxes") or []
         return wallboxes[0] if wallboxes else {}
 
-    def _detect_phases_from_telemetry(self) -> str | None:
-        """Liest phaseUsed (OpenAPI v2Phase) oder L1/L2/L3-Phasenströme aus."""
-        phase_used = str(self.wallbox.get("phaseUsed") or "").upper()
-        if phase_used in ("L1", "L2", "L3"):
-            return OPTION_1_PHASE
-        if "_" in phase_used:
-            return OPTION_3_PHASE
+    @property
+    def current_option(self) -> str:
+        # Zeigt immer den lokal gespeicherten Zustand an
+        return self._current_displayed_option
 
-        state = str(self.wallbox.get("state") or "").upper()
-        if state != "CHARGING":
-            return None
+    async def async_select_option(self, option: str) -> None:
+        # Erzwingt das Senden, selbst wenn die Option optisch bereits ausgewählt war
+        if option == OPTION_1_PHASE:
+            await self.coordinator.set_phases(1)
+        elif option == OPTION_3_PHASE:
+            await self.coordinator.set_phases(3)
+        else:
+            return
 
-        lines = (self.wallbox.get("meter") or {}).get("lines") or []
-        currents = {
-            line.get("socketPhase"): float(line.get("current") or 0)
-            for line in lines
+        # Zustand für die Anzeige aktualisieren
+        self._current_displayed_option = option
+        self.async_write_ha_state()
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.data is not None
+
+    @property
+    def device_info(self) -> dict[str, Any]:
+        info: dict[str, Any] = {
+            "identifiers": {(DOMAIN, self.entry.entry_id)},
+            "name": "KEBA P40 Wallbox",
+            "manufacturer": "KEBA",
+            "model": "KeContact P40",
         }
-        i_l1 = currents.get("L1", 0.0)
-        i_l2 = currents.get("L2", 0.0)
-        i_l3 = currents.get("L3", 0.0)
-
-        if i_l1 > 500 and i_l2 < 100 and i_l3 < 100:
-            return OPTION_1_PHASE
-        if i_l1 > 500 and (i_l2 > 500 or i_l3 > 500):
-            return OPTION_3_PHASE
-        return None
+        serial = self.wallbox.get("serialNumber")
+        if serial:
+            info["serial_number"] = str(serial)
+        return info
 
     @property
     def current_option(self) -> str:
